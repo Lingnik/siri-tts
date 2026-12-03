@@ -1,0 +1,7 @@
+*.shortcut
+shortcuts/
+*.caf
+*.aiff
+*.wav
+*.m4a
+.DS_Store

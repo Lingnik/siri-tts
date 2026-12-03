@@ -1,0 +1,59 @@
+#!/bin/zsh -f
+# siri-tts: speak text with a Siri voice via the Shortcuts "siri-voice-<voice>" shortcuts (see DEPLOY.md).
+#
+# Siri voices are hidden from say/AVSpeech in unentitled processes. Shortcuts'
+# BackgroundShortcutRunner holds com.apple.private.speech.synthesis.custom.voices.allow,
+# so each siri-voice-<voice> shortcut (Make Spoken Audio from Text, fixed voice -> Stop and Output)
+# renders the audio for us. Unlike siri-say, nothing global is changed.
+#
+# Usage: siri-tts [-V voice] [-o out.(caf|aiff|wav|m4a)] [-f file | text...]
+#   voice: 1-7 (Settings > Read & Speak > Siri numbering, en_US) or a voice key such as
+#          aaron simone damon nora quinn en-us-g en-us-f (g/f also accepted)
+#   No -o: plays the audio. No text and no -f: reads stdin.
+
+emulate -L zsh
+set -e
+
+# Settings "Voice N" numbering (en_US) -> voice key used in shortcut names.
+typeset -A NUM=(1 aaron 2 simone 3 damon 4 nora 5 quinn 6 en-us-g 7 en-us-f)
+typeset -A ALIAS=(g en-us-g f en-us-f)
+voice=7 out="" infile=""
+while (( $# )); do
+  case $1 in
+    -V) voice=$2; shift 2 ;;
+    -o) out=$2; shift 2 ;;
+    -f) infile=$2; shift 2 ;;
+    -h|--help) sed -n '2,13p' $0; exit 0 ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+key=${voice:l}; [[ -n ${NUM[$key]:-} ]] && key=${NUM[$key]}; key=${ALIAS[$key]:-$key}
+# Prefer siri-voice-<name> (siri-tts-build-shortcuts.py); fall back to siri-voice-<N> (older hand setup).
+shortcut=""
+for cand in "siri-voice-$key" "siri-voice-${${(k)NUM[(R)$key]}:-none}"; do
+  shortcuts list | grep -qxF -- "$cand" && { shortcut=$cand; break; }
+done
+[[ -n $shortcut ]] || { print -u2 "siri-tts: no shortcut for voice '$voice' (looked for siri-voice-$key). Installed:"; shortcuts list | grep '^siri-voice-' >&2; exit 2; }
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/siri-tts.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+if [[ -n $infile ]]; then cp -- "$infile" "$tmp/in.txt"
+elif (( $# )); then print -rn -- "$*" > "$tmp/in.txt"
+else cat > "$tmp/in.txt"
+fi
+
+shortcuts run "$shortcut" -i "$tmp/in.txt" -o "$tmp/out.caf"
+[[ -s $tmp/out.caf ]] || { print -u2 "siri-tts: shortcut $shortcut produced no audio"; exit 1; }
+
+if [[ -z $out ]]; then
+  afplay "$tmp/out.caf"
+else
+  case ${out:e:l} in
+    caf)  mv "$tmp/out.caf" "$out" ;;
+    aif|aiff) afconvert -f AIFF -d BEI16 "$tmp/out.caf" "$out" ;;
+    wav)  afconvert -f WAVE -d LEI16 "$tmp/out.caf" "$out" ;;
+    m4a)  afconvert -f m4af -d aac "$tmp/out.caf" "$out" ;;
+    *)    print -u2 "siri-tts: unsupported output extension .${out:e} (caf aiff wav m4a)"; exit 2 ;;
+  esac
+fi

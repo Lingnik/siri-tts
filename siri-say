@@ -1,0 +1,91 @@
+#!/bin/zsh -f
+# siri-say: run `say` with a specific Siri voice.
+#
+# Siri voices are hidden from the Speech Synthesis / AVSpeech voice lists unless
+# the caller holds the private entitlement
+# com.apple.private.speech.synthesis.custom.voices.allow, so `say -v` can't name
+# them. `say` with no -v does use the system Spoken Content voice (Read & Speak),
+# which can be a Siri voice. This script briefly points that preference at the
+# requested Siri voice, runs `say`, then puts the original voice back.
+#
+# Usage: siri-say [-V voice] [any other say args...]
+#        siri-say -V '?'     # list known voices
+# Voice: aaron nora simone quinn damon en-US-F en-US-G (or a full
+#        com.apple.siri.natural.* id). Without -V it is the same as plain `say`.
+
+emulate -L zsh
+set -o pipefail
+
+DOMAIN=com.apple.Accessibility
+KEY=SpokenContentDefaultVoiceSelectionsByLanguage
+LANG_SLOT=en
+VOICES=(aaron nora simone quinn damon en-US-F en-US-G)
+
+voice=""
+args=()
+while (( $# )); do
+  case $1 in
+    -V) voice=$2; shift 2 ;;
+    -V*) voice=${1#-V}; shift ;;
+    --siri-voice=*) voice=${1#*=}; shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+
+if [[ $voice == '?' ]]; then
+  print -l $VOICES
+  exit 0
+fi
+[[ -z $voice ]] && exec /usr/bin/say "${args[@]}"
+[[ $voice == com.apple.siri.* ]] && id=$voice || id=com.apple.siri.natural.$voice
+
+lock=${TMPDIR:-/tmp}/siri-say.lock
+until mkdir "$lock" 2>/dev/null; do sleep 0.1; done
+
+# Set voiceId on the "$LANG_SLOT" selection; prints the previous voiceId.
+setvoice() {
+  /usr/bin/python3 -I - "$DOMAIN" "$KEY" "$LANG_SLOT" "$1" <<'EOF'
+import plistlib, subprocess, sys
+domain, key, slot, new = sys.argv[1:]
+raw = subprocess.run(["defaults", "export", domain, "-"], capture_output=True, check=True).stdout
+d = plistlib.loads(raw)
+arr = d.get(key) or []
+old = ""
+for i in range(0, len(arr) - 1, 2):
+    if arr[i] == slot and isinstance(arr[i + 1], dict):
+        old = arr[i + 1].get("voiceId", "")
+        arr[i + 1]["voiceId"] = new
+        break
+else:
+    arr += [slot, {"_type": "Speech.VoiceSelection", "_version": 0, "boundLanguage": slot, "voiceId": new}]
+d[key] = arr
+subprocess.run(["defaults", "import", domain, "-"], input=plistlib.dumps(d), check=True)
+print(old)
+EOF
+}
+
+orig=$(setvoice "$id") || { rmdir "$lock"; exit 1; }
+restore() {
+  if [[ -n $orig ]]; then
+    setvoice "$orig" >/dev/null
+  else
+    # There was no selection before; take the one we added back out.
+    /usr/bin/python3 -I - "$DOMAIN" "$KEY" "$LANG_SLOT" <<'EOF'
+import plistlib, subprocess, sys
+domain, key, slot = sys.argv[1:]
+d = plistlib.loads(subprocess.run(["defaults", "export", domain, "-"], capture_output=True, check=True).stdout)
+arr = d.get(key) or []
+for i in range(0, len(arr) - 1, 2):
+    if arr[i] == slot:
+        del arr[i:i + 2]
+        break
+d[key] = arr
+subprocess.run(["defaults", "import", domain, "-"], input=plistlib.dumps(d), check=True)
+EOF
+  fi
+  rmdir "$lock" 2>/dev/null
+}
+trap restore EXIT
+trap 'exit 130' INT TERM HUP
+
+/usr/bin/say "${args[@]}"
