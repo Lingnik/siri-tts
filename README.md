@@ -51,6 +51,14 @@ Generating the shortcuts by hand is full of failures that report nothing:
 
 `siri-tts-build-shortcuts.py` handles all of this. [DEPLOY.md](DEPLOY.md) has the details and the checks.
 
+## Markup
+
+Siri voices honour a subset of Apple's `[[…]]` speech commands and of SSML: pauses, rate, spelling, number reading, `<sub>` and `<emphasis>` work; volume markup does not. See [MARKUP.md](MARKUP.md) for the full table and caveats.
+
+```
+siri-tts -V 3 '<speak>Hello <break time="1s"/> <prosody rate="slow">world</prosody>.</speak>'
+```
+
 ## Voice numbering (en_US)
 
 | Settings | Voice ID |
